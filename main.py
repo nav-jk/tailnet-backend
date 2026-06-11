@@ -24,7 +24,8 @@ async def init_db():
                 username TEXT PRIMARY KEY,
                 ip       TEXT NOT NULL,
                 port     INTEGER NOT NULL,
-                last_seen REAL NOT NULL
+                last_seen REAL NOT NULL,
+                public_key TEXT NOT NULL
             )
         """)
         await db.execute("""
@@ -52,6 +53,7 @@ class Client(BaseModel):
     username: str
     ip: IPv4Address
     port: int
+    public_key: str
 
 class ConnectRequest(BaseModel):
     from_user: str
@@ -71,7 +73,7 @@ def now() -> float:
 async def get_client(db: aiosqlite.Connection, username: str) -> dict | None:
     """Return a live client row or None if not found / timed out."""
     async with db.execute(
-        "SELECT username, ip, port, last_seen FROM clients WHERE username = ?",
+        "SELECT username, ip, port, last_seen, public_key FROM clients WHERE username = ?",
         (username,)
     ) as cur:
         row = await cur.fetchone()
@@ -79,7 +81,7 @@ async def get_client(db: aiosqlite.Connection, username: str) -> dict | None:
     if row is None:
         return None
 
-    username, ip, port, last_seen = row
+    username, ip, port, last_seen, public_key = row
 
     if now() - last_seen > OFFLINE_TIMEOUT_SECONDS:
         # Treat as offline — clean up stale row
@@ -91,7 +93,7 @@ async def get_client(db: aiosqlite.Connection, username: str) -> dict | None:
         await db.commit()
         return None
 
-    return {"username": username, "ip": ip, "port": port}
+    return {"username": username, "ip": ip, "port": port, "public_key": public_key}
 
 
 # ── Basic endpoints ───────────────────────────────────────────────────────────
@@ -105,13 +107,14 @@ def root():
 async def register(client: Client):
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute("""
-            INSERT INTO clients (username, ip, port, last_seen)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO clients (username, ip, port, last_seen, public_key)
+            VALUES (?, ?, ?, ?, ?)
             ON CONFLICT(username) DO UPDATE SET
-                ip        = excluded.ip,
-                port      = excluded.port,
-                last_seen = excluded.last_seen
-        """, (client.username, str(client.ip), client.port, now()))
+                ip         = excluded.ip,
+                port       = excluded.port,
+                last_seen  = excluded.last_seen,
+                public_key = excluded.public_key
+        """, (client.username, str(client.ip), client.port, now(), client.public_key))
         await db.commit()
 
     return {"status": "registered"}
@@ -146,8 +149,6 @@ async def get_peers():
 
     return [r[0] for r in rows]
 
-
-# ── Phase 7 endpoints ─────────────────────────────────────────────────────────
 
 @app.post("/connect")
 async def request_connect(req: ConnectRequest):
